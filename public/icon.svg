@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="nova-bg" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#131c2e" />
+      <stop offset="100%" stop-color="#080a0f" />
+    </radialGradient>
+    <linearGradient id="nova-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#22d3ee" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#nova-bg)" />
+  <circle cx="256" cy="256" r="158" fill="none" stroke="url(#nova-stroke)" stroke-width="10" stroke-opacity="0.35" />
+  <circle cx="256" cy="256" r="126" fill="none" stroke="#22d3ee" stroke-width="4" stroke-dasharray="14 14" stroke-opacity="0.45" />
+  <path
+    d="M174 344V168h34l100 124V168h30v176h-34L204 220v124z"
+    fill="#f3f6fa"
+  />
+  <circle cx="338" cy="168" r="18" fill="#22d3ee" />
+</svg>

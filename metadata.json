@@ -1,0 +1,6 @@
+{
+  "name": "NOVA",
+  "description": "Public engineering laboratory, project showcase, source code viewer, and private team workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,306 @@
+{
+  "entities": {
+    "OverviewPage": {
+      "title": "OverviewPage",
+      "description": "Public header metadata for the customizable NOVA Overview page.",
+      "type": "object",
+      "properties": {
+        "kicker": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subtitle": { "type": "string", "maxLength": 320 },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kicker", "title", "subtitle", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "OverviewBlock": {
+      "title": "OverviewBlock",
+      "description": "Single Notion-style content block on the Overview canvas including checklists, lists, toggles, and drafts.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["heading", "text", "divider", "link", "github", "image", "code", "callout", "checklist", "list", "toggle"]
+        },
+        "order": { "type": "number" },
+        "content": { "type": "string", "maxLength": 20000 },
+        "published": { "type": "boolean" },
+        "meta": { "type": "object" },
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "order", "content", "published", "meta", "authorUid", "createdAt", "updatedAt"]
+    },
+    "TeamRole": {
+      "title": "TeamRole",
+      "description": "Protected authorization and user status registry (PII restricted to self and owners).",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["owner", "member", "visitor"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "TeamMemberProfile": {
+      "title": "TeamMemberProfile",
+      "description": "Public profile card rendered on the NOVA Team page (supports member self-edit, GitHub sync, description, and Git/social links).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 100 },
+        "bio": { "type": "string", "maxLength": 1200 },
+        "skills": { "type": "array" },
+        "githubUrl": { "type": "string", "maxLength": 512 },
+        "gitUrl": { "type": "string", "maxLength": 512 },
+        "websiteUrl": { "type": "string", "maxLength": 512 },
+        "linkedinUrl": { "type": "string", "maxLength": 512 },
+        "xUrl": { "type": "string", "maxLength": 512 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "avatarUrl": { "type": "string", "maxLength": 550000 },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "linkedEmail": { "type": "string", "maxLength": 160 },
+        "visible": { "type": "boolean" },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "username", "title", "bio", "skills", "githubUrl", "contactEmail", "avatarUrl", "role", "linkedEmail", "visible", "order", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Showcase project with photo, write-up, links, primary snippet, and multi-file source code tabs.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 320 },
+        "description": { "type": "string", "maxLength": 12000 },
+        "category": { "type": "string", "enum": ["Hardware", "Software", "Robotics", "Research"] },
+        "status": { "type": "string", "enum": ["Live", "Prototype", "In Progress", "Draft"] },
+        "technologies": { "type": "array" },
+        "coverImage": { "type": "string", "maxLength": 550000 },
+        "githubUrl": { "type": "string", "maxLength": 512 },
+        "demoUrl": { "type": "string", "maxLength": 512 },
+        "docsUrl": { "type": "string", "maxLength": 512 },
+        "codeSnippet": { "type": "string", "maxLength": 20000 },
+        "codeLanguage": { "type": "string", "maxLength": 40 },
+        "codeFiles": { "type": "array" },
+        "published": { "type": "boolean" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "summary", "description", "category", "status", "technologies", "coverImage", "githubUrl", "demoUrl", "docsUrl", "codeSnippet", "codeLanguage", "published", "authorUid", "createdAt", "updatedAt"]
+    },
+    "ProjectUpvote": {
+      "title": "ProjectUpvote",
+      "description": "Authenticated user upvote record keyed deterministically by projectId and userUid.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "userUid", "createdAt"]
+    },
+    "ReleaseEntry": {
+      "title": "ReleaseEntry",
+      "description": "Chronological engineering release note or laboratory milestone shown on Updates.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["Release", "Hardware", "Firmware", "Fix", "Announcement"] },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "projectName": { "type": "string", "maxLength": 120 },
+        "published": { "type": "boolean" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["version", "title", "summary", "category", "projectId", "projectName", "published", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "WorkComment": {
+      "title": "WorkComment",
+      "description": "Public threaded comment or reply attached to a showcase project.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorRole": { "type": "string", "enum": ["owner", "member", "visitor"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "parentId", "authorUid", "authorName", "authorRole", "message", "createdAt"]
+    },
+    "FeedbackItem": {
+      "title": "FeedbackItem",
+      "description": "Private visitor suggestion, bug report, or feedback message for team triage.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["suggestion", "bug", "feedback"] },
+        "projectName": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderEmail": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["New", "Reviewing", "Planned", "Fixed", "Rejected"] },
+        "reply": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "projectName", "subject", "message", "senderUid", "senderName", "senderEmail", "status", "reply", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Private WhatsApp-style text and emoji chat message for team channels and 1-on-1 DMs.",
+      "type": "object",
+      "properties": {
+        "channel": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participants": { "type": "array" },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "senderRole": { "type": "string", "enum": ["owner", "member"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "replyToSnippet": { "type": "string", "maxLength": 160 },
+        "reactions": { "type": "object" },
+        "pinned": { "type": "boolean" },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channel", "participants", "senderUid", "senderName", "senderRole", "text", "replyToId", "replyToSnippet", "reactions", "pinned", "readBy", "createdAt"]
+    },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Real-time online/offline status and typing indicator for verified users.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "member", "visitor"] },
+        "status": { "type": "string", "enum": ["online", "offline"] },
+        "typingIn": { "type": "string", "maxLength": 128 },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "typingAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "status", "typingIn", "lastActiveAt", "typingAt"]
+    },
+    "LoginEvent": {
+      "title": "LoginEvent",
+      "description": "Recorded authentication event for hidden owner/member analytics.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["owner", "member", "visitor"] },
+        "method": { "type": "string", "enum": ["google", "passcode"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "method", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Append-only action trail for owner/member changes.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 100 },
+        "action": { "type": "string", "maxLength": 160 },
+        "target": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "action", "target", "createdAt"]
+    },
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Global site metadata, links, and owner-selected accent theme preset.",
+      "type": "object",
+      "properties": {
+        "siteName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "tagline": { "type": "string", "maxLength": 240 },
+        "githubUrl": { "type": "string", "maxLength": 512 },
+        "xUrl": { "type": "string", "maxLength": 512 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "accentPreset": { "type": "string", "enum": ["cobalt", "cyan", "emerald", "amber", "rose", "violet"] },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siteName", "tagline", "githubUrl", "contactEmail", "updatedByUid", "updatedAt"]
+    },
+    "SqlTable": {
+      "title": "SqlTable",
+      "description": "Relational-style SQL dataset definition stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 60, "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,59}$" },
+        "description": { "type": "string", "maxLength": 300 },
+        "columns": { "type": "array" },
+        "visibility": { "type": "string", "enum": ["public", "team", "private"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "maxLength": 100 },
+        "rowCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "columns", "visibility", "ownerUid", "ownerName", "rowCount", "createdAt", "updatedAt"]
+    },
+    "SqlTableRow": {
+      "title": "SqlTableRow",
+      "description": "Row record belonging to a structured SQL dataset table.",
+      "type": "object",
+      "properties": {
+        "cells": { "type": "object" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cells", "authorUid", "createdAt", "updatedAt"]
+    },
+    "ResearchReport": {
+      "title": "ResearchReport",
+      "description": "Saved Smart Match, Google Search grounded, or Deep Search synthesis report.",
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["smart", "google", "deep"] },
+        "query": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "summary": { "type": "string", "maxLength": 20000 },
+        "sources": { "type": "array" },
+        "visibility": { "type": "string", "enum": ["public", "team", "private"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mode", "query", "summary", "sources", "visibility", "ownerUid", "ownerName", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/pages/{pageId}": { "schema": { "$ref": "#/entities/OverviewPage" }, "description": "Overview hero metadata." },
+    "/pages/{pageId}/blocks/{blockId}": { "schema": { "$ref": "#/entities/OverviewBlock" }, "description": "Ordered Notion-style Overview blocks and drafts." },
+    "/roles/{userId}": { "schema": { "$ref": "#/entities/TeamRole" }, "description": "Protected RBAC role registry." },
+    "/team_members/{memberId}": { "schema": { "$ref": "#/entities/TeamMemberProfile" }, "description": "Public synced team directory." },
+    "/projects/{projectId}": { "schema": { "$ref": "#/entities/Project" }, "description": "Public and draft showcase projects with multi-file code tabs." },
+    "/project_upvotes/{voteId}": { "schema": { "$ref": "#/entities/ProjectUpvote" }, "description": "Isolated per-user project upvotes." },
+    "/releases/{releaseId}": { "schema": { "$ref": "#/entities/ReleaseEntry" }, "description": "Chronological changelog and engineering releases." },
+    "/work_comments/{commentId}": { "schema": { "$ref": "#/entities/WorkComment" }, "description": "Public threaded replies on projects." },
+    "/feedback/{feedbackId}": { "schema": { "$ref": "#/entities/FeedbackItem" }, "description": "Private visitor feedback inbox." },
+    "/chat_messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Private real-time text+emoji team channels and 1-on-1 DMs." },
+    "/presence/{userId}": { "schema": { "$ref": "#/entities/UserPresence" }, "description": "Real-time user online status and typing indicators." },
+    "/login_events/{eventId}": { "schema": { "$ref": "#/entities/LoginEvent" }, "description": "Login analytics log." },
+    "/audit_log/{logId}": { "schema": { "$ref": "#/entities/AuditLogEntry" }, "description": "Append-only activity log." },
+    "/settings/{settingId}": { "schema": { "$ref": "#/entities/SiteSettings" }, "description": "Global site configuration and accent theme." },
+    "/sql_tables/{tableId}": { "schema": { "$ref": "#/entities/SqlTable" }, "description": "SQL dataset table schemas and ownership metadata." },
+    "/sql_tables/{tableId}/rows/{rowId}": { "schema": { "$ref": "#/entities/SqlTableRow" }, "description": "Structured SQL dataset row documents." },
+    "/research_reports/{reportId}": { "schema": { "$ref": "#/entities/ResearchReport" }, "description": "Saved search and deep research synthesis reports." }
+  }
+}

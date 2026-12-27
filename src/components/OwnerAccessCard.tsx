@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import type { OwnerPassSession } from './AuthGmailModal';
+import { isValidGmailAddress, safeFetchJson } from '../lib/apiClient';
 import { Button, ErrorBanner, PasswordInput } from './ui';
 
 interface OwnerEntry {
@@ -12,6 +13,7 @@ interface OwnerEntry {
 export interface OwnerAccessCardProps {
   ownerPassToken: string | null;
   onOwnerPassTokenUpdated: (token: string, session: OwnerPassSession) => void;
+  onSessionExpired?: () => void;
   onOpenAccount: () => void;
   onNotify: (tone: 'info' | 'success' | 'error', message: string) => void;
 }
@@ -19,12 +21,14 @@ export interface OwnerAccessCardProps {
 export function OwnerAccessCard({
   ownerPassToken,
   onOwnerPassTokenUpdated,
+  onSessionExpired,
   onOpenAccount,
   onNotify,
 }: OwnerAccessCardProps) {
   const [owners, setOwners] = useState<OwnerEntry[]>([]);
   const [passcodeConfigured, setPasscodeConfigured] = useState(true);
   const [usingCustomPasscode, setUsingCustomPasscode] = useState(false);
+  const [usingEnvPasscode, setUsingEnvPasscode] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,30 +46,29 @@ export function OwnerAccessCard({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/auth/owners', {
-        headers: { Authorization: `Bearer ${ownerPassToken}` },
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(data.error || 'Could not load owner access settings.');
-        return;
-      }
-      const data = (await res.json()) as {
+      const result = await safeFetchJson<{
         owners: OwnerEntry[];
         passcodeConfigured: boolean;
         usingCustomPasscode: boolean;
+        usingEnvPasscode?: boolean;
         passcodeUpdatedAt?: string;
-      };
-      setOwners(data.owners);
-      setPasscodeConfigured(data.passcodeConfigured);
-      setUsingCustomPasscode(data.usingCustomPasscode);
-      setUpdatedAt(data.passcodeUpdatedAt ?? null);
-    } catch {
-      setError('Could not reach the server to read owner settings.');
+      }>('/api/auth/owners', {}, ownerPassToken);
+      if (!result.ok || !result.data) {
+        if (result.status === 401) {
+          onSessionExpired?.();
+        }
+        setError(result.error || 'Could not load owner access settings.');
+        return;
+      }
+      setOwners(result.data.owners);
+      setPasscodeConfigured(result.data.passcodeConfigured);
+      setUsingCustomPasscode(result.data.usingCustomPasscode);
+      setUsingEnvPasscode(Boolean(result.data.usingEnvPasscode));
+      setUpdatedAt(result.data.passcodeUpdatedAt ?? null);
     } finally {
       setLoading(false);
     }
-  }, [ownerPassToken]);
+  }, [onSessionExpired, ownerPassToken]);
 
   useEffect(() => {
     void fetchOwners();
@@ -75,31 +78,29 @@ export function OwnerAccessCard({
     event.preventDefault();
     if (!ownerPassToken) return;
     const trimmed = newOwnerEmail.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setError('Please enter a valid Gmail address.');
+    if (!isValidGmailAddress(trimmed)) {
+      setError('Only @gmail.com email addresses are allowed.');
       return;
     }
     setAddingOwner(true);
     setError(null);
     try {
-      const res = await fetch('/api/auth/owners', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${ownerPassToken}`,
+      const result = await safeFetchJson<{ error?: string }>(
+        '/api/auth/owners',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: trimmed }),
         },
-        body: JSON.stringify({ email: trimmed }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setError(data.error || 'Could not add owner email.');
+        ownerPassToken
+      );
+      if (!result.ok) {
+        if (result.status === 401) onSessionExpired?.();
+        setError(result.error || 'Could not add owner email.');
         return;
       }
       setNewOwnerEmail('');
       await fetchOwners();
       onNotify('success', `Added ${trimmed} as an authorized owner.`);
-    } catch {
-      setError('Network error while adding owner.');
     } finally {
       setAddingOwner(false);
     }
@@ -108,25 +109,21 @@ export function OwnerAccessCard({
   const handleRemoveOwner = async (email: string) => {
     if (!ownerPassToken) return;
     setError(null);
-    try {
-      const res = await fetch('/api/auth/owners', {
+    const result = await safeFetchJson<{ error?: string }>(
+      '/api/auth/owners',
+      {
         method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${ownerPassToken}`,
-        },
         body: JSON.stringify({ email }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setError(data.error || 'Could not remove owner email.');
-        return;
-      }
-      await fetchOwners();
-      onNotify('info', `Removed ${email} from authorized owners.`);
-    } catch {
-      setError('Network error while removing owner.');
+      },
+      ownerPassToken
+    );
+    if (!result.ok) {
+      if (result.status === 401) onSessionExpired?.();
+      setError(result.error || 'Could not remove owner email.');
+      return;
     }
+    await fetchOwners();
+    onNotify('info', `Removed ${email} from authorized owners.`);
   };
 
   const handleUpdatePasscode = async (event: React.FormEvent) => {
@@ -134,6 +131,10 @@ export function OwnerAccessCard({
     if (!ownerPassToken) return;
     setError(null);
 
+    if (usingEnvPasscode) {
+      setError('The shared passcode is managed by the OWNER_PASSCODE secret in Settings → Secrets.');
+      return;
+    }
     if (newPasscode.length < 8) {
       setError('New shared passcode must be at least 8 characters long.');
       return;
@@ -145,38 +146,36 @@ export function OwnerAccessCard({
 
     setRotating(true);
     try {
-      const res = await fetch('/api/auth/update-passcode', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${ownerPassToken}`,
-        },
-        body: JSON.stringify({
-          currentPasscode,
-          newPasscode,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
+      const result = await safeFetchJson<{
         error?: string;
         token?: string;
         session?: OwnerPassSession;
         updatedAt?: string;
-      };
-      if (!res.ok) {
-        setError(data.error || 'Could not update shared passcode.');
+      }>(
+        '/api/auth/update-passcode',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            currentPasscode,
+            newPasscode,
+          }),
+        },
+        ownerPassToken
+      );
+      if (!result.ok || !result.data) {
+        if (result.status === 401) onSessionExpired?.();
+        setError(result.error || 'Could not update shared passcode.');
         return;
       }
       setCurrentPasscode('');
       setNewPasscode('');
       setConfirmNewPasscode('');
-      if (data.updatedAt) setUpdatedAt(data.updatedAt);
+      if (result.data.updatedAt) setUpdatedAt(result.data.updatedAt);
       setUsingCustomPasscode(true);
-      if (data.token && data.session) {
-        onOwnerPassTokenUpdated(data.token, data.session);
+      if (result.data.token && result.data.session) {
+        onOwnerPassTokenUpdated(result.data.token, result.data.session);
       }
       onNotify('success', 'Shared owner passcode updated securely for all owners.');
-    } catch {
-      setError('Network error while updating passcode.');
     } finally {
       setRotating(false);
     }
@@ -208,7 +207,23 @@ export function OwnerAccessCard({
 
   return (
     <div className="max-w-xl flex flex-col gap-6">
-      {error && <ErrorBanner title="Owner access notice" message={error} />}
+      {error && (
+        <div className="flex flex-col gap-2">
+          <ErrorBanner title="Owner access notice" message={error} />
+          {error.toLowerCase().includes('session expired') && (
+            <div>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconLeft={<KeyRound className="w-3.5 h-3.5" />}
+                onClick={onOpenAccount}
+              >
+                Sign in again
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Authorized Owner Gmail List */}
       <div className="p-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] flex flex-col gap-4">
@@ -273,12 +288,14 @@ export function OwnerAccessCard({
             Customize Shared Owner Passcode
           </h2>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-relaxed">
-            {usingCustomPasscode
+            {usingEnvPasscode
+              ? 'Managed by the OWNER_PASSCODE environment secret. Update it in Settings → Secrets to change it.'
+              : usingCustomPasscode
               ? 'Using your custom server-hashed passcode.'
               : passcodeConfigured
               ? 'Using the configured server passcode.'
               : 'No passcode set yet.'}
-            {updatedAt ? ` Last updated ${new Date(updatedAt).toLocaleString()}.` : ''}
+            {!usingEnvPasscode && updatedAt ? ` Last updated ${new Date(updatedAt).toLocaleString()}.` : ''}
           </p>
         </div>
 
@@ -312,7 +329,13 @@ export function OwnerAccessCard({
         />
 
         <div className="pt-1 flex justify-end">
-          <Button type="submit" size="sm" loading={rotating} iconLeft={<KeyRound className="w-3.5 h-3.5" />}>
+          <Button
+            type="submit"
+            size="sm"
+            loading={rotating}
+            disabled={usingEnvPasscode}
+            iconLeft={<KeyRound className="w-3.5 h-3.5" />}
+          >
             Save Shared Passcode
           </Button>
         </div>

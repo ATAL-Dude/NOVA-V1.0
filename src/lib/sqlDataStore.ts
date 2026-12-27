@@ -29,6 +29,7 @@ import type {
   SqlVisibility,
 } from '../types/sqlData';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { safeFetchJson } from './apiClient';
 
 function makeDocId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -116,13 +117,10 @@ export async function fetchAccessibleSqlTables(
     }
   }
 
-  const headers: Record<string, string> = {};
-  if (authToken) headers.Authorization = `Bearer ${authToken}`;
-
   const [firestoreResults, serverRes] = await Promise.all([
     Promise.allSettled(queries.map((q) => getDocs(q))),
-    fetch('/api/db/sql-tables', { headers })
-      .then((r) => (r.ok ? (r.json() as Promise<{ tables?: SqlTableSchema[] }>) : { tables: [] }))
+    safeFetchJson<{ tables?: SqlTableSchema[] }>('/api/db/sql-tables', {}, authToken)
+      .then((r) => (r.ok && r.data ? r.data : { tables: [] }))
       .catch(() => ({ tables: [] })),
   ]);
 
@@ -150,12 +148,13 @@ export async function fetchSqlTableRows(
   authToken?: string | null
 ): Promise<SqlTableRow[]> {
   if (tableId.startsWith('srv_')) {
-    const headers: Record<string, string> = {};
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
-    const res = await fetch(`/api/db/sql-tables/${encodeURIComponent(tableId)}/rows`, { headers });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { rows?: SqlTableRow[] };
-    return Array.isArray(data.rows) ? data.rows : [];
+    const res = await safeFetchJson<{ rows?: SqlTableRow[] }>(
+      `/api/db/sql-tables/${encodeURIComponent(tableId)}/rows`,
+      {},
+      authToken
+    );
+    if (!res.ok || !res.data) return [];
+    return Array.isArray(res.data.rows) ? res.data.rows : [];
   }
 
   const safeId = sanitizeId(tableId);
@@ -203,19 +202,18 @@ export async function createSqlTable(
     if (!authToken) {
       throw new Error('Sign in with your Gmail ID and password to create SQL tables.');
     }
-    const res = await fetch('/api/db/sql-tables', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+    const res = await safeFetchJson<{ table?: SqlTableSchema }>(
+      '/api/db/sql-tables',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
       },
-      body: JSON.stringify(input),
-    });
-    const body = (await res.json()) as { table?: SqlTableSchema; error?: string };
-    if (!res.ok || !body.table) {
-      throw new Error(body.error || 'Could not create SQL table.');
+      authToken
+    );
+    if (!res.ok || !res.data?.table) {
+      throw new Error(res.error || 'Could not create SQL table.');
     }
-    return body.table;
+    return res.data.table;
   }
 
   const tableId = sanitizeId(makeDocId('tbl'));
@@ -258,13 +256,13 @@ export async function createSqlTable(
 export async function deleteSqlTable(tableId: string, authToken?: string | null): Promise<void> {
   if (tableId.startsWith('srv_')) {
     if (!authToken) throw new Error('Sign in first to delete this SQL table.');
-    const res = await fetch(`/api/db/sql-tables/${encodeURIComponent(tableId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
+    const res = await safeFetchJson(
+      `/api/db/sql-tables/${encodeURIComponent(tableId)}`,
+      { method: 'DELETE' },
+      authToken
+    );
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error || 'Could not delete SQL table.');
+      throw new Error(res.error || 'Could not delete SQL table.');
     }
     return;
   }
@@ -311,17 +309,16 @@ export async function insertSqlRowsBatch(
 ): Promise<void> {
   if (table.id.startsWith('srv_') || !actor) {
     if (!authToken) throw new Error('Sign in first to insert rows.');
-    const res = await fetch(`/api/db/sql-tables/${encodeURIComponent(table.id)}/rows`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+    const res = await safeFetchJson(
+      `/api/db/sql-tables/${encodeURIComponent(table.id)}/rows`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ rows: rowsCells.slice(0, 50) }),
       },
-      body: JSON.stringify({ rows: rowsCells.slice(0, 50) }),
-    });
+      authToken
+    );
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error || 'Failed to insert rows.');
+      throw new Error(res.error || 'Failed to insert rows.');
     }
     return;
   }
@@ -359,16 +356,13 @@ export async function deleteSqlRow(
 ): Promise<void> {
   if (table.id.startsWith('srv_')) {
     if (!authToken) throw new Error('Sign in first to delete rows.');
-    const res = await fetch(
+    const res = await safeFetchJson(
       `/api/db/sql-tables/${encodeURIComponent(table.id)}/rows/${encodeURIComponent(rowId)}`,
-      {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
-      }
+      { method: 'DELETE' },
+      authToken
     );
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error || 'Failed to delete row.');
+      throw new Error(res.error || 'Failed to delete row.');
     }
     return;
   }
@@ -439,13 +433,10 @@ export async function fetchResearchReports(
     }
   }
 
-  const headers: Record<string, string> = {};
-  if (authToken) headers.Authorization = `Bearer ${authToken}`;
-
   const [firestoreResults, serverRes] = await Promise.all([
     Promise.allSettled(queries.map((q) => getDocs(q))),
-    fetch('/api/db/reports', { headers })
-      .then((r) => (r.ok ? (r.json() as Promise<{ reports?: SavedResearchReport[] }>) : { reports: [] }))
+    safeFetchJson<{ reports?: SavedResearchReport[] }>('/api/db/reports', {}, authToken)
+      .then((r) => (r.ok && r.data ? r.data : { reports: [] }))
       .catch(() => ({ reports: [] })),
   ]);
 
@@ -510,19 +501,18 @@ export async function saveResearchReport(
     if (!authToken) {
       throw new Error('Sign in with your Gmail ID and password to save reports.');
     }
-    const res = await fetch('/api/db/reports', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+    const res = await safeFetchJson<{ report?: SavedResearchReport }>(
+      '/api/db/reports',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
       },
-      body: JSON.stringify(input),
-    });
-    const body = (await res.json()) as { report?: SavedResearchReport; error?: string };
-    if (!res.ok || !body.report) {
-      throw new Error(body.error || 'Could not save search report.');
+      authToken
+    );
+    if (!res.ok || !res.data?.report) {
+      throw new Error(res.error || 'Could not save search report.');
     }
-    return body.report;
+    return res.data.report;
   }
 
   const reportId = sanitizeId(makeDocId('rep'));
@@ -572,13 +562,13 @@ export async function deleteResearchReport(
 ): Promise<void> {
   if (reportId.startsWith('srv_')) {
     if (!authToken) throw new Error('Sign in first to delete this report.');
-    const res = await fetch(`/api/db/reports/${encodeURIComponent(reportId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
+    const res = await safeFetchJson(
+      `/api/db/reports/${encodeURIComponent(reportId)}`,
+      { method: 'DELETE' },
+      authToken
+    );
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error || 'Could not delete search report.');
+      throw new Error(res.error || 'Could not delete search report.');
     }
     return;
   }
@@ -597,33 +587,29 @@ export async function runSmartMatchSearch(
   items: SmartMatchCatalogItem[],
   media?: SmartMatchMediaPayload | null
 ): Promise<SmartMatchResponse> {
-  const res = await fetch('/api/search/smart-match', {
+  const res = await safeFetchJson<SmartMatchResponse>('/api/search/smart-match', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       query: queryText,
       items,
       ...(media ? { media } : {}),
     }),
   });
-  const body = (await res.json()) as SmartMatchResponse & { error?: string };
-  if (!res.ok) {
-    throw new Error(body.error || 'Smart Search & Match failed.');
+  if (!res.ok || !res.data) {
+    throw new Error(res.error || 'Smart Search & Match failed.');
   }
-  return body;
+  return res.data;
 }
 
 export async function runGoogleSearchData(queryText: string): Promise<GoogleSearchResponse> {
-  const res = await fetch('/api/search/google', {
+  const res = await safeFetchJson<GoogleSearchResponse>('/api/search/google', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: queryText }),
   });
-  const body = (await res.json()) as GoogleSearchResponse & { error?: string };
-  if (!res.ok) {
-    throw new Error(body.error || 'Google Search request failed.');
+  if (!res.ok || !res.data) {
+    throw new Error(res.error || 'Google Search request failed.');
   }
-  return body;
+  return res.data;
 }
 
 export async function runDeepSearchStream(
@@ -641,12 +627,19 @@ export async function runDeepSearchStream(
 ): Promise<void> {
   const res = await fetch('/api/search/deep', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'NOVA',
+    },
     body: JSON.stringify({ query: queryText, focusUrls }),
   });
 
   if (!res.ok) {
-    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    const contentType = res.headers.get('content-type') || '';
+    const errBody = contentType.includes('application/json')
+      ? ((await res.json().catch(() => ({}))) as { error?: string })
+      : {};
     throw new Error(errBody.error || 'Deep Search stream failed.');
   }
 

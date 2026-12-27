@@ -157,14 +157,14 @@ function tokenizeCode(source: string): Token[][] {
   return out;
 }
 
-// High-contrast syntax colors aligned with NOVA's dark emerald/cyan/lime palette
+// High-contrast syntax colors aligned with NOVA's Carbon Black & Signal Teal palette
 const tokenClassMap: Record<Token['kind'], string> = {
   plain: 'text-[var(--text-primary)]',
-  comment: 'text-[#64748B] dark:text-[#7C928D] italic',
-  string: 'text-[#3F6212] dark:text-[#A3E635]',
+  comment: 'text-[#60707A] dark:text-[#6E808B] italic',
+  string: 'text-[#0F766E] dark:text-[#2DD4BF]',
   number: 'text-[#B45309] dark:text-[#F59E0B]',
-  keyword: 'text-[#0E7490] dark:text-[#06B6D4] font-medium',
-  fn: 'text-[#15803D] dark:text-[#22C55E]',
+  keyword: 'text-[#0369A1] dark:text-[#38BDF8] font-medium',
+  fn: 'text-[#0D9488] dark:text-[#14B8A6]',
   type: 'text-[#047857] dark:text-[#10B981]',
   decorator: 'text-[#B45309] dark:text-[#F59E0B]',
 };

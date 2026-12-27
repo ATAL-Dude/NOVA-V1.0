@@ -13,7 +13,7 @@ export const GENERATED_SHOWCASE_IMAGES = {
 export type ProjectCategory = 'Hardware' | 'Software' | 'Robotics' | 'Research';
 export type ProjectStatus = 'Live' | 'Prototype' | 'In Progress' | 'Draft';
 export type ReleaseCategory = 'Release' | 'Hardware' | 'Firmware' | 'Fix' | 'Announcement';
-export type AccentPresetId = 'cobalt' | 'cyan' | 'emerald' | 'amber' | 'rose' | 'violet';
+export type AccentPresetId = 'teal' | 'cobalt' | 'cyan' | 'emerald' | 'amber' | 'rose' | 'violet';
 export type FeedbackType = 'suggestion' | 'bug' | 'feedback';
 export type FeedbackStatus = 'New' | 'Reviewing' | 'Planned' | 'Fixed' | 'Rejected';
 export type ChatChannel = 'general' | 'projects' | 'development' | 'ideas' | 'random';
@@ -202,7 +202,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   tagline: 'Public engineering laboratory, project showcase, source code library, and private team workspace.',
   githubUrl: 'https://github.com',
   contactEmail: 'oxygenislife02@gmail.com',
-  accentPreset: 'emerald',
+  accentPreset: 'teal',
 };
 
 export const SEED_PROJECTS: ProjectItem[] = [

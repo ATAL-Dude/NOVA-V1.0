@@ -361,7 +361,7 @@ service cloud.firestore {
         isSafeHttpUrl(data.githubUrl) &&
         (!('xUrl' in data) || isSafeHttpUrl(data.xUrl)) &&
         data.contactEmail is string && data.contactEmail.size() <= 160 &&
-        (!('accentPreset' in data) || data.accentPreset in ['cobalt', 'cyan', 'emerald', 'amber', 'rose', 'violet']) &&
+        (!('accentPreset' in data) || data.accentPreset in ['teal', 'cobalt', 'cyan', 'emerald', 'amber', 'rose', 'violet']) &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
         data.updatedAt is timestamp;
     }

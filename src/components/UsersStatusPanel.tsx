@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Trash2,
   UserCheck,
   UserMinus,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import {
   subscribeTeamPresence,
   updateUserRole,
 } from '../lib/platformStore';
+import { safeFetchJson } from '../lib/apiClient';
 import type { TeamUserRecord, UserPresence } from '../types/platform';
 import { Button, ConfirmDialog, EmptyState, Skeleton } from './ui';
 
@@ -22,6 +24,7 @@ export interface UsersStatusPanelProps {
   user: User | null;
   isOwner: boolean;
   ownerPassToken: string | null;
+  currentUserEmail?: string | null;
   onStartDirectChat: (target: {
     uid: string;
     displayName: string;
@@ -48,6 +51,7 @@ export function UsersStatusPanel({
   user,
   isOwner,
   ownerPassToken,
+  currentUserEmail = null,
   onStartDirectChat,
   onOpenAccount,
   onNotify,
@@ -62,6 +66,10 @@ export function UsersStatusPanel({
     nextRole: 'owner' | 'member' | 'visitor';
   } | null>(null);
   const [updatingRole, setUpdatingRole] = useState(false);
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<TeamUserRecord | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+  const [maxUsers, setMaxUsers] = useState<number>(10);
+  const [serverUserCount, setServerUserCount] = useState<number | null>(null);
 
   const loadDirectory = useCallback(async () => {
     if (!user && !(isOwner && ownerPassToken)) {
@@ -73,25 +81,29 @@ export function UsersStatusPanel({
       const firestoreUsers = user ? await fetchAllUsersDirectory().catch(() => []) : [];
       let serverUsers: TeamUserRecord[] = [];
       if (isOwner && ownerPassToken) {
-        const res = await fetch('/api/auth/users', {
-          headers: { Authorization: `Bearer ${ownerPassToken}` },
-        }).catch(() => null);
-        if (res && res.ok) {
-          const data = (await res.json()) as {
-            users?: Array<{
-              uid: string;
-              email: string;
-              username: string;
-              role: 'owner' | 'member' | 'user';
-              createdAt?: string;
-            }>;
-          };
-          serverUsers = (data.users ?? []).map((u) => ({
+        const result = await safeFetchJson<{
+          maxUsers?: number;
+          userCount?: number;
+          users?: Array<{
+            uid: string;
+            email: string;
+            username: string;
+            role: 'owner' | 'member' | 'user';
+            isPrimaryOwner?: boolean;
+            createdAt?: string;
+          }>;
+        }>('/api/auth/users', {}, ownerPassToken);
+        if (result.ok && result.data) {
+          if (typeof result.data.maxUsers === 'number') setMaxUsers(result.data.maxUsers);
+          if (typeof result.data.userCount === 'number') {
+            setServerUserCount(result.data.userCount);
+          }
+          serverUsers = (result.data.users ?? []).map((u) => ({
             uid: u.uid,
             email: u.email,
             displayName: u.username || u.email,
             role: u.role === 'owner' ? 'owner' : u.role === 'member' ? 'member' : 'visitor',
-            isPrimaryOwner: false,
+            isPrimaryOwner: Boolean(u.isPrimaryOwner),
             online: false,
             loginCount: 1,
             lastMethod: 'passcode',
@@ -105,7 +117,12 @@ export function UsersStatusPanel({
         byEmail.set(su.email.toLowerCase() || su.uid, su);
       }
       for (const fu of firestoreUsers) {
-        byEmail.set((fu.email || fu.uid).toLowerCase(), fu);
+        const key = (fu.email || fu.uid).toLowerCase();
+        const existing = byEmail.get(key);
+        byEmail.set(key, {
+          ...fu,
+          isPrimaryOwner: Boolean(existing?.isPrimaryOwner || fu.isPrimaryOwner),
+        });
       }
       setUsers(Array.from(byEmail.values()));
     } finally {
@@ -167,28 +184,35 @@ export function UsersStatusPanel({
   }, [mergedUsers]);
 
   const handleConfirmRoleChange = async () => {
-    if (!pendingRoleChange || !user) return;
+    if (!pendingRoleChange || (!user && !ownerPassToken)) return;
     const { record, nextRole } = pendingRoleChange;
     setUpdatingRole(true);
     try {
-      await updateUserRole({
-        actor: user,
-        targetUid: record.uid,
-        displayName: record.displayName,
-        email: record.email,
-        newRole: nextRole,
-      });
+      if (user) {
+        await updateUserRole({
+          actor: user,
+          targetUid: record.uid,
+          displayName: record.displayName,
+          email: record.email,
+          newRole: nextRole,
+        });
+      }
 
-      // If promoting to Owner and passcode session is active, authorize their email on Express server too
-      if (nextRole === 'owner' && ownerPassToken && record.email) {
-        await fetch('/api/auth/owners', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${ownerPassToken}`,
+      if (ownerPassToken && record.email) {
+        const result = await safeFetchJson(
+          '/api/auth/users/role',
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              email: record.email,
+              role: nextRole === 'visitor' ? 'user' : nextRole,
+            }),
           },
-          body: JSON.stringify({ email: record.email }),
-        }).catch(() => {});
+          ownerPassToken
+        );
+        if (!result.ok) {
+          throw new Error(result.error || 'Could not update user role on server.');
+        }
       }
 
       setPendingRoleChange(null);
@@ -198,6 +222,29 @@ export function UsersStatusPanel({
       onNotify('error', err instanceof Error ? err.message : 'Could not update user role.');
     } finally {
       setUpdatingRole(false);
+    }
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!pendingDeleteUser || !ownerPassToken || !pendingDeleteUser.email) return;
+    setDeletingUser(true);
+    try {
+      const result = await safeFetchJson<{ userCount?: number }>(
+        `/api/auth/users/${encodeURIComponent(pendingDeleteUser.email)}`,
+        { method: 'DELETE' },
+        ownerPassToken
+      );
+      if (!result.ok) {
+        throw new Error(result.error || 'Could not remove user account.');
+      }
+      const removedName = pendingDeleteUser.displayName;
+      setPendingDeleteUser(null);
+      await loadDirectory();
+      onNotify('success', `Removed ${removedName}. A login slot is now available.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Could not remove user account.');
+    } finally {
+      setDeletingUser(false);
     }
   };
 
@@ -240,7 +287,10 @@ export function UsersStatusPanel({
       {/* Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         {[
-          { label: 'Verified Users', value: summary.total },
+          {
+            label: 'User Slots',
+            value: `${serverUserCount ?? summary.total} / ${maxUsers}`,
+          },
           { label: 'Online Now', value: summary.online },
           { label: 'Owners', value: summary.owners },
           { label: 'Team Members', value: summary.members },
@@ -304,7 +354,11 @@ export function UsersStatusPanel({
       ) : (
         <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] overflow-hidden">
           {filteredUsers.map((record) => {
-            const isSelf = Boolean(user?.uid && record.uid === user.uid);
+            const normalizedSelfEmail = (currentUserEmail || user?.email || '').trim().toLowerCase();
+            const isSelf = Boolean(
+              (user?.uid && record.uid === user.uid) ||
+                (normalizedSelfEmail && record.email.trim().toLowerCase() === normalizedSelfEmail)
+            );
             const canDirectMessage = !isSelf && (record.role === 'owner' || record.role === 'member');
             return (
               <div
@@ -387,6 +441,16 @@ export function UsersStatusPanel({
                           Set Visitor
                         </Button>
                       )}
+                      {!isSelf && ownerPassToken && record.email && (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          iconLeft={<Trash2 className="w-3.5 h-3.5" />}
+                          onClick={() => setPendingDeleteUser(record)}
+                        >
+                          Remove
+                        </Button>
+                      )}
                     </>
                   )}
                 </div>
@@ -411,6 +475,17 @@ export function UsersStatusPanel({
         loading={updatingRole}
         onConfirm={() => void handleConfirmRoleChange()}
         onCancel={() => setPendingRoleChange(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteUser)}
+        title="Remove user account?"
+        description={`Remove "${pendingDeleteUser?.displayName ?? 'user'}" (${pendingDeleteUser?.email ?? ''}) from the login database? They will be signed out immediately and 1 of the ${maxUsers} user slots will open up.`}
+        confirmLabel="Remove Account"
+        variant="danger"
+        loading={deletingUser}
+        onConfirm={() => void handleConfirmDeleteUser()}
+        onCancel={() => setPendingDeleteUser(null)}
       />
     </div>
   );

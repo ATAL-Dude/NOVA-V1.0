@@ -15,7 +15,7 @@ export function LegalPage({ type }: { type: 'privacy' | 'terms' }) {
               NOVA uses Google sign-in strictly to verify user identity and, when authorized by the user, to access Gmail for reading recent messages and sending explicitly confirmed emails.
             </p>
             <p>
-              OAuth and owner-passcode session tokens are cached solely in browser memory for the active session and are cleared immediately on sign-out. Tokens are never stored in localStorage, sessionStorage, or public repositories.
+              Sessions are kept signed in using a signed HttpOnly browser cookie paired with in-memory tokens, and cleared immediately on sign-out. Authentication tokens are never stored in localStorage, sessionStorage, or public repositories.
             </p>
             <p>
               Private team workspace records, draft projects, team chat messages, analytics, and uploaded files are never exposed to unauthenticated or public visitors.

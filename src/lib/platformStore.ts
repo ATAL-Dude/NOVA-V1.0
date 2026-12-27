@@ -1,4 +1,5 @@
 import type { User } from 'firebase/auth';
+import { safeFetchJson } from './apiClient';
 import {
   collection,
   deleteDoc,
@@ -106,19 +107,14 @@ export async function fetchTeamMembers(
   includeHidden = false,
   authToken?: string | null
 ): Promise<TeamMemberProfile[]> {
-  try {
-    const qs = includeHidden ? '?includeHidden=true' : '';
-    const res = await fetch(`/api/team${qs}`, {
-      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { members?: TeamMemberProfile[] };
-      if (Array.isArray(data.members) && data.members.length > 0) {
-        return data.members.map((m) => ({ ...m, isSeed: false })).sort((a, b) => a.order - b.order);
-      }
-    }
-  } catch {
-    // Fall through to Firestore / seed fallback
+  const qs = includeHidden ? '?includeHidden=true' : '';
+  const result = await safeFetchJson<{ members?: TeamMemberProfile[] }>(
+    `/api/team${qs}`,
+    {},
+    authToken
+  );
+  if (result.ok && Array.isArray(result.data?.members) && result.data.members.length > 0) {
+    return result.data.members.map((m) => ({ ...m, isSeed: false })).sort((a, b) => a.order - b.order);
   }
 
   try {
@@ -182,25 +178,24 @@ export async function saveTeamMember(
   if (authToken) {
     const endpoint = isNew || !member.id ? '/api/team' : `/api/team/${encodeURIComponent(safeId)}`;
     const method = isNew || !member.id ? 'POST' : 'PUT';
-    const res = await fetch(endpoint, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+    const result = await safeFetchJson(
+      endpoint,
+      {
+        method,
+        body: JSON.stringify({
+          ...member,
+          id: safeId,
+          githubUrl: cleanGithub,
+          gitUrl: cleanGit,
+          websiteUrl: cleanWebsite,
+          avatarUrl: cleanAvatar,
+          skills: cleanSkills,
+        }),
       },
-      body: JSON.stringify({
-        ...member,
-        id: safeId,
-        githubUrl: cleanGithub,
-        gitUrl: cleanGit,
-        websiteUrl: cleanWebsite,
-        avatarUrl: cleanAvatar,
-        skills: cleanSkills,
-      }),
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Could not save team member.');
+      authToken
+    );
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not save team member.');
     }
     return;
   }
@@ -252,13 +247,13 @@ export async function deleteTeamMember(
   const safeId = sanitizeId(member.id);
 
   if (authToken) {
-    const res = await fetch(`/api/team/${encodeURIComponent(safeId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Could not delete team member.');
+    const result = await safeFetchJson(
+      `/api/team/${encodeURIComponent(safeId)}`,
+      { method: 'DELETE' },
+      authToken
+    );
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not delete team member.');
     }
     return;
   }
@@ -354,24 +349,19 @@ export async function fetchProjects(
   includeDrafts = false,
   authToken?: string | null
 ): Promise<ProjectItem[]> {
-  try {
-    const qs = includeDrafts ? '?includeDrafts=true' : '';
-    const res = await fetch(`/api/projects${qs}`, {
-      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { projects?: ProjectItem[] };
-      if (Array.isArray(data.projects) && data.projects.length > 0) {
-        return data.projects.map((p) => ({
-          ...p,
-          coverImage: String(p.coverImage ?? ''),
-          codeFiles: normalizeCodeFiles(p.codeFiles),
-          isSeed: false,
-        }));
-      }
-    }
-  } catch {
-    // Fall through to Firestore / seed fallback
+  const qs = includeDrafts ? '?includeDrafts=true' : '';
+  const result = await safeFetchJson<{ projects?: ProjectItem[] }>(
+    `/api/projects${qs}`,
+    {},
+    authToken
+  );
+  if (result.ok && Array.isArray(result.data?.projects) && result.data.projects.length > 0) {
+    return result.data.projects.map((p) => ({
+      ...p,
+      coverImage: String(p.coverImage ?? ''),
+      codeFiles: normalizeCodeFiles(p.codeFiles),
+      isSeed: false,
+    }));
   }
 
   try {
@@ -438,33 +428,32 @@ export async function saveProject(
   if (authToken) {
     const endpoint = isNew || !project.id ? '/api/projects' : `/api/projects/${encodeURIComponent(safeId)}`;
     const method = isNew || !project.id ? 'POST' : 'PUT';
-    const res = await fetch(endpoint, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+    const result = await safeFetchJson(
+      endpoint,
+      {
+        method,
+        body: JSON.stringify({
+          id: safeId,
+          name: (project.name.trim() || 'Untitled Project').slice(0, 120),
+          summary: project.summary.trim().slice(0, 320),
+          description: project.description.trim().slice(0, 12000),
+          category: project.category,
+          status: project.status,
+          technologies: cleanTech,
+          coverImage: cleanCover,
+          githubUrl: cleanGithub,
+          demoUrl: cleanDemo,
+          docsUrl: cleanDocs,
+          codeSnippet: primaryCode.slice(0, 20000),
+          codeLanguage: primaryLang.slice(0, 40),
+          codeFiles: cleanFiles,
+          published: project.published,
+        }),
       },
-      body: JSON.stringify({
-        id: safeId,
-        name: (project.name.trim() || 'Untitled Project').slice(0, 120),
-        summary: project.summary.trim().slice(0, 320),
-        description: project.description.trim().slice(0, 12000),
-        category: project.category,
-        status: project.status,
-        technologies: cleanTech,
-        coverImage: cleanCover,
-        githubUrl: cleanGithub,
-        demoUrl: cleanDemo,
-        docsUrl: cleanDocs,
-        codeSnippet: primaryCode.slice(0, 20000),
-        codeLanguage: primaryLang.slice(0, 40),
-        codeFiles: cleanFiles,
-        published: project.published,
-      }),
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Could not save project.');
+      authToken
+    );
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not save project.');
     }
     return;
   }
@@ -517,13 +506,13 @@ export async function deleteProject(
   const safeId = sanitizeId(project.id);
 
   if (authToken) {
-    const res = await fetch(`/api/projects/${encodeURIComponent(safeId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Could not delete project.');
+    const result = await safeFetchJson(
+      `/api/projects/${encodeURIComponent(safeId)}`,
+      { method: 'DELETE' },
+      authToken
+    );
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not delete project.');
     }
     return;
   }
@@ -593,21 +582,16 @@ export async function fetchReleases(
   includeDrafts = false,
   authToken?: string | null
 ): Promise<ReleaseEntry[]> {
-  try {
-    const qs = includeDrafts ? '?includeDrafts=true' : '';
-    const res = await fetch(`/api/releases${qs}`, {
-      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { releases?: ReleaseEntry[] };
-      if (Array.isArray(data.releases) && data.releases.length > 0) {
-        return data.releases
-          .map((r) => ({ ...r, isSeed: false }))
-          .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
-      }
-    }
-  } catch {
-    // Fall through to Firestore / seed fallback
+  const qs = includeDrafts ? '?includeDrafts=true' : '';
+  const result = await safeFetchJson<{ releases?: ReleaseEntry[] }>(
+    `/api/releases${qs}`,
+    {},
+    authToken
+  );
+  if (result.ok && Array.isArray(result.data?.releases) && result.data.releases.length > 0) {
+    return result.data.releases
+      .map((r) => ({ ...r, isSeed: false }))
+      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
   }
 
   try {
@@ -662,21 +646,20 @@ export async function saveRelease(
   if (authToken) {
     const endpoint = isNew || !release.id ? '/api/releases' : `/api/releases/${encodeURIComponent(safeId)}`;
     const method = isNew || !release.id ? 'POST' : 'PUT';
-    const res = await fetch(endpoint, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+    const result = await safeFetchJson(
+      endpoint,
+      {
+        method,
+        body: JSON.stringify({
+          ...release,
+          id: safeId,
+          projectId: release.projectId ? sanitizeId(release.projectId) : '',
+        }),
       },
-      body: JSON.stringify({
-        ...release,
-        id: safeId,
-        projectId: release.projectId ? sanitizeId(release.projectId) : '',
-      }),
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Could not save release note.');
+      authToken
+    );
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not save release note.');
     }
     return;
   }
@@ -723,13 +706,13 @@ export async function deleteRelease(
   const safeId = sanitizeId(release.id);
 
   if (authToken) {
-    const res = await fetch(`/api/releases/${encodeURIComponent(safeId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Could not delete release note.');
+    const result = await safeFetchJson(
+      `/api/releases/${encodeURIComponent(safeId)}`,
+      { method: 'DELETE' },
+      authToken
+    );
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not delete release note.');
     }
     return;
   }
@@ -1447,38 +1430,29 @@ export async function fetchAnalyticsSnapshot(): Promise<AnalyticsSnapshot> {
 // ---------- SERVER AUDIT LOG ----------
 export async function fetchServerAuditLog(authToken?: string | null): Promise<AuditLogEntry[]> {
   if (!authToken) return [];
-  try {
-    const res = await fetch('/api/audit', {
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { entries?: AuditLogEntry[] };
-    return Array.isArray(data.entries) ? data.entries : [];
-  } catch {
-    return [];
-  }
+  const result = await safeFetchJson<{ entries?: AuditLogEntry[] }>(
+    '/api/audit',
+    {},
+    authToken
+  );
+  if (!result.ok || !result.data) return [];
+  return Array.isArray(result.data.entries) ? result.data.entries : [];
 }
 
 // ---------- SITE SETTINGS ----------
 export async function fetchSiteSettings(): Promise<SiteSettings> {
-  try {
-    const res = await fetch('/api/settings');
-    if (res.ok) {
-      const data = (await res.json()) as { settings?: Partial<SiteSettings> | null };
-      if (data.settings && typeof data.settings === 'object') {
-        return {
-          siteName: String(data.settings.siteName ?? DEFAULT_SITE_SETTINGS.siteName),
-          tagline: String(data.settings.tagline ?? DEFAULT_SITE_SETTINGS.tagline),
-          githubUrl: String(data.settings.githubUrl ?? DEFAULT_SITE_SETTINGS.githubUrl),
-          contactEmail: String(data.settings.contactEmail ?? DEFAULT_SITE_SETTINGS.contactEmail),
-          accentPreset: isValidAccentPreset(data.settings.accentPreset)
-            ? data.settings.accentPreset
-            : DEFAULT_SITE_SETTINGS.accentPreset,
-        };
-      }
-    }
-  } catch {
-    // Fall through to Firestore / defaults
+  const result = await safeFetchJson<{ settings?: Partial<SiteSettings> | null }>('/api/settings');
+  if (result.ok && result.data?.settings && typeof result.data.settings === 'object') {
+    const s = result.data.settings;
+    return {
+      siteName: String(s.siteName ?? DEFAULT_SITE_SETTINGS.siteName),
+      tagline: String(s.tagline ?? DEFAULT_SITE_SETTINGS.tagline),
+      githubUrl: String(s.githubUrl ?? DEFAULT_SITE_SETTINGS.githubUrl),
+      contactEmail: String(s.contactEmail ?? DEFAULT_SITE_SETTINGS.contactEmail),
+      accentPreset: isValidAccentPreset(s.accentPreset)
+        ? s.accentPreset
+        : DEFAULT_SITE_SETTINGS.accentPreset,
+    };
   }
 
   try {
@@ -1506,23 +1480,22 @@ export async function saveSiteSettings(
   authToken?: string | null
 ): Promise<void> {
   if (authToken) {
-    const res = await fetch('/api/settings', {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
+    const result = await safeFetchJson(
+      '/api/settings',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          siteName: (settings.siteName.trim() || 'NOVA').slice(0, 60),
+          tagline: settings.tagline.trim().slice(0, 240),
+          githubUrl: isValidHttpUrl(settings.githubUrl) ? settings.githubUrl.trim().slice(0, 512) : '',
+          contactEmail: settings.contactEmail.trim().slice(0, 160),
+          accentPreset: allowAccentUpdate ? settings.accentPreset : undefined,
+        }),
       },
-      body: JSON.stringify({
-        siteName: (settings.siteName.trim() || 'NOVA').slice(0, 60),
-        tagline: settings.tagline.trim().slice(0, 240),
-        githubUrl: isValidHttpUrl(settings.githubUrl) ? settings.githubUrl.trim().slice(0, 512) : '',
-        contactEmail: settings.contactEmail.trim().slice(0, 160),
-        accentPreset: allowAccentUpdate ? settings.accentPreset : undefined,
-      }),
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || 'Could not save site settings.');
+      authToken
+    );
+    if (!result.ok) {
+      throw new Error(result.error || 'Could not save site settings.');
     }
     return;
   }

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { fetchGitHubUserProfile } from '../lib/platformStore';
+import { isValidGmailAddress, safeFetchJson } from '../lib/apiClient';
 import { isValidHttpUrl, type UserAccessLevel } from '../types/overview';
 import {
   Button,
@@ -86,6 +87,7 @@ export function AuthGmailModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [slotInfo, setSlotInfo] = useState<{ userCount: number; maxUsers: number } | null>(null);
 
   // Owner elevation state for signed-in 'user' accounts
   const [ownerPasscode, setOwnerPasscode] = useState('');
@@ -124,6 +126,13 @@ export function AuthGmailModal({
       setAuthError(null);
       setOwnerPassError(null);
     }
+    if (open && !isSignedIn) {
+      void safeFetchJson<{ userCount?: number; maxUsers?: number }>('/api/health').then((res) => {
+        if (res.ok && typeof res.data?.userCount === 'number' && typeof res.data?.maxUsers === 'number') {
+          setSlotInfo({ userCount: res.data.userCount, maxUsers: res.data.maxUsers });
+        }
+      });
+    }
   }, [isSignedIn, open, syncProfileFormFromSession]);
 
   useEffect(() => {
@@ -156,8 +165,8 @@ export function AuthGmailModal({
     setAuthError(null);
 
     const trimmedEmail = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setAuthError('Please enter a valid Gmail ID (for example: name@gmail.com).');
+    if (!isValidGmailAddress(trimmedEmail)) {
+      setAuthError('Only @gmail.com email addresses are allowed (for example: name@gmail.com).');
       return;
     }
     if (!password) {
@@ -167,35 +176,32 @@ export function AuthGmailModal({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/auth/login', {
+      const result = await safeFetchJson<{
+        error?: string;
+        token?: string;
+        session?: OwnerPassSession;
+      }>('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: trimmedEmail,
           password,
         }),
       });
-      const data = (await res.json()) as {
-        error?: string;
-        token?: string;
-        session?: OwnerPassSession;
-      };
 
-      if (!res.ok || !data.token || !data.session) {
-        setAuthError(data.error || 'Could not sign in with those credentials.');
+      if (!result.ok || !result.data?.token || !result.data?.session) {
+        setAuthError(result.error || 'Could not sign in with those credentials.');
         return;
       }
 
+      const { token, session } = result.data;
       setPassword('');
       onAuthSuccess(
-        data.token,
-        data.session,
-        data.session.role === 'owner'
-          ? `Signed in as Owner (${data.session.username}).`
-          : `Welcome back, ${data.session.username}.`
+        token,
+        session,
+        session.role === 'owner'
+          ? `Signed in as Owner (${session.username}).`
+          : `Welcome back, ${session.username}.`
       );
-    } catch {
-      setAuthError('Could not reach the authentication server. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -212,8 +218,8 @@ export function AuthGmailModal({
       setAuthError('Please enter a username (at least 2 characters).');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setAuthError('Please enter a valid Gmail ID (for example: name@gmail.com).');
+    if (!isValidGmailAddress(trimmedEmail)) {
+      setAuthError('Only @gmail.com email addresses are allowed (for example: name@gmail.com).');
       return;
     }
     if (password.length < 6) {
@@ -227,37 +233,34 @@ export function AuthGmailModal({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/auth/register', {
+      const result = await safeFetchJson<{
+        error?: string;
+        token?: string;
+        session?: OwnerPassSession;
+      }>('/api/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: trimmedUser,
           email: trimmedEmail,
           password,
         }),
       });
-      const data = (await res.json()) as {
-        error?: string;
-        token?: string;
-        session?: OwnerPassSession;
-      };
 
-      if (!res.ok || !data.token || !data.session) {
-        setAuthError(data.error || 'Could not create your account.');
+      if (!result.ok || !result.data?.token || !result.data?.session) {
+        setAuthError(result.error || 'Could not create your account.');
         return;
       }
 
+      const { token, session } = result.data;
       setPassword('');
       setConfirmPassword('');
       onAuthSuccess(
-        data.token,
-        data.session,
-        data.session.role === 'owner'
-          ? `Account created with Owner access (${data.session.username}).`
-          : `Account created for ${data.session.username}.`
+        token,
+        session,
+        session.role === 'owner'
+          ? `Account created with Owner access (${session.username}).`
+          : `Account created for ${session.username}.`
       );
-    } catch {
-      setAuthError('Could not reach the authentication server. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -269,8 +272,8 @@ export function AuthGmailModal({
     const activeEmail = (ownerPassSession?.email || user?.email || '').trim().toLowerCase();
     const activeUsername = (ownerPassSession?.username || user?.displayName || activeEmail.split('@')[0] || 'NOVA Owner').trim();
 
-    if (!activeEmail) {
-      setOwnerPassError('Sign in with your Gmail ID first.');
+    if (!isValidGmailAddress(activeEmail)) {
+      setOwnerPassError('Sign in with a valid @gmail.com address first.');
       return;
     }
     if (!ownerPasscode) {
@@ -280,29 +283,26 @@ export function AuthGmailModal({
 
     setElevatingOwner(true);
     try {
-      const res = await fetch('/api/auth/verify-owner', {
+      const result = await safeFetchJson<{
+        error?: string;
+        token?: string;
+        session?: OwnerPassSession;
+      }>('/api/auth/verify-owner', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: activeEmail,
           username: activeUsername,
           passcode: ownerPasscode,
         }),
       });
-      const data = (await res.json()) as {
-        error?: string;
-        token?: string;
-        session?: OwnerPassSession;
-      };
-      if (!res.ok || !data.token || !data.session) {
-        setOwnerPassError(data.error || 'Invalid Owner passcode.');
+      if (!result.ok || !result.data?.token || !result.data?.session) {
+        setOwnerPassError(result.error || 'Invalid Owner passcode.');
         return;
       }
+      const { token, session } = result.data;
       setOwnerPasscode('');
       setSignedInTab('profile');
-      onAuthSuccess(data.token, data.session, `Owner access unlocked for ${data.session.email}.`);
-    } catch {
-      setOwnerPassError('Could not reach the authentication server.');
+      onAuthSuccess(token, session, `Owner access unlocked for ${session.email}.`);
     } finally {
       setElevatingOwner(false);
     }
@@ -333,40 +333,41 @@ export function AuthGmailModal({
 
   const handleSaveProfile = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!authToken) {
+    if (!authToken && !ownerPassSession) {
       onNotify?.('error', 'Sign in again to save profile updates.');
       return;
     }
     setSavingProfile(true);
     try {
-      const res = await fetch('/api/auth/profile', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          username: profileUsername,
-          bio: profileBio,
-          githubUrl: profileGithubUrl,
-          gitUrl: profileGitUrl,
-          websiteUrl: profileWebsiteUrl,
-          avatarUrl: profileAvatarUrl,
-        }),
-      });
-      const data = (await res.json()) as {
+      const result = await safeFetchJson<{
         error?: string;
         token?: string;
         session?: OwnerPassSession;
-      };
-      if (!res.ok || !data.token || !data.session) {
-        onNotify?.('error', data.error || 'Could not save profile changes.');
+      }>(
+        '/api/auth/profile',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            username: profileUsername,
+            bio: profileBio,
+            githubUrl: profileGithubUrl,
+            gitUrl: profileGitUrl,
+            websiteUrl: profileWebsiteUrl,
+            avatarUrl: profileAvatarUrl,
+          }),
+        },
+        authToken
+      );
+      if (!result.ok || !result.data?.token || !result.data?.session) {
+        onNotify?.('error', result.error || 'Could not save profile changes.');
         return;
       }
       setEditingProfile(false);
-      onAuthSuccess(data.token, data.session, 'Your profile, description, and links have been saved.');
-    } catch {
-      onNotify?.('error', 'Network error while saving profile changes.');
+      onAuthSuccess(
+        result.data.token,
+        result.data.session,
+        'Your profile, description, and links have been saved.'
+      );
     } finally {
       setSavingProfile(false);
     }
@@ -808,6 +809,20 @@ export function AuthGmailModal({
                         </p>
                       </div>
 
+                      {slotInfo && (
+                        <p
+                          className={`text-xs text-center font-medium tabular-nums ${
+                            slotInfo.userCount >= slotInfo.maxUsers
+                              ? 'text-[var(--danger)]'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {slotInfo.userCount >= slotInfo.maxUsers
+                            ? `Account limit reached (${slotInfo.userCount} / ${slotInfo.maxUsers} people). Ask an Owner to free a slot.`
+                            : `${slotInfo.userCount} / ${slotInfo.maxUsers} user accounts used`}
+                        </p>
+                      )}
+
                       {authError && (
                         <ErrorBanner title="Registration failed" message={authError} />
                       )}
@@ -864,6 +879,7 @@ export function AuthGmailModal({
                       <Button
                         type="submit"
                         loading={submitting}
+                        disabled={Boolean(slotInfo && slotInfo.userCount >= slotInfo.maxUsers)}
                         iconLeft={<UserPlus className="w-4 h-4" />}
                         className="w-full"
                       >

@@ -8,6 +8,7 @@ import { WorkspaceDashboard, type WorkspaceTab } from './components/WorkspaceDas
 import { ToastStack, type ToastItem, type ToastTone } from './components/ui';
 import { useTheme } from './hooks/useTheme';
 import { applyAccentPreset } from './lib/accentTheme';
+import { safeFetchJson } from './lib/apiClient';
 import { initAuth, logout, testFirestoreConnection } from './lib/firebase';
 import { resolveUserAccessLevel, syncVerifiedUserRoleRecord } from './lib/overviewStore';
 import { fetchSiteSettings, upsertPresence } from './lib/platformStore';
@@ -81,6 +82,19 @@ export default function App() {
   useEffect(() => {
     void testFirestoreConnection();
     void fetchSiteSettings().then(setSiteSettings);
+
+    // Restore server-issued HttpOnly session cookie after page refresh (no token in localStorage/sessionStorage)
+    let active = true;
+    void safeFetchJson<{ token?: string; session?: OwnerPassSession }>('/api/auth/session').then(
+      (result) => {
+        if (!active || !result.ok || !result.data?.token || !result.data?.session) return;
+        setOwnerPassToken(result.data.token);
+        setOwnerPassSession(result.data.session);
+      }
+    );
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -194,17 +208,18 @@ export default function App() {
     [navigate, ownerPassSession, pushToast]
   );
 
+  const handleSessionExpired = useCallback(() => {
+    setOwnerPassToken(null);
+    setOwnerPassSession(null);
+    pushToast('info', 'Your session expired. Please sign in again.');
+  }, [pushToast]);
+
   const handleSignOut = useCallback(async () => {
     if (user) {
       await upsertPresence(user, accessLevel, 'offline', '').catch(() => {});
     }
     await logout();
-    if (ownerPassToken) {
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${ownerPassToken}` },
-      }).catch(() => {});
-    }
+    await safeFetchJson('/api/auth/logout', { method: 'POST' }, ownerPassToken).catch(() => {});
     setUser(null);
     setAccessLevel('public');
     setOwnerPassToken(null);
@@ -317,6 +332,7 @@ export default function App() {
                   setOwnerPassToken(token);
                   setOwnerPassSession(session);
                 }}
+                onSessionExpired={handleSessionExpired}
                 siteSettings={siteSettings}
                 onSiteSettingsSaved={setSiteSettings}
                 initialTab={workspaceTab}

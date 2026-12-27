@@ -96,6 +96,7 @@ export interface WorkspaceDashboardProps {
   ownerPassSession: OwnerPassSession | null;
   ownerPassToken: string | null;
   onOwnerPassTokenUpdated: (token: string, session: OwnerPassSession) => void;
+  onSessionExpired?: () => void;
   siteSettings: SiteSettings;
   onSiteSettingsSaved: (next: SiteSettings) => void;
   initialTab?: WorkspaceTab;
@@ -141,6 +142,7 @@ export function WorkspaceDashboard({
   ownerPassSession,
   ownerPassToken,
   onOwnerPassTokenUpdated,
+  onSessionExpired,
   siteSettings,
   onSiteSettingsSaved,
   initialTab = 'overview',
@@ -779,6 +781,7 @@ export function WorkspaceDashboard({
               user={user}
               isOwner={isOwner}
               ownerPassToken={ownerPassToken}
+              currentUserEmail={ownerPassSession?.email || user?.email || null}
               onStartDirectChat={(target) => {
                 setDmTarget(target);
                 switchTab('chat');
@@ -1594,32 +1597,33 @@ export function WorkspaceDashboard({
                     <p className="text-xs text-[var(--text-muted)]">
                       Preview instantly across light and dark mode, then save to apply for all visitors.
                     </p>
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-2">
                       {ACCENT_PRESETS.map((preset) => {
-                        const selected = (settingsDraft.accentPreset ?? 'emerald') === preset.id;
+                        const selected = (settingsDraft.accentPreset ?? 'teal') === preset.id;
                         return (
                           <button
                             key={preset.id}
                             type="button"
                             onClick={() => {
                               setSettingsDraft((prev) => ({ ...prev, accentPreset: preset.id }));
-                              const activeTheme =
-                                document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+                              const activeTheme = document.documentElement.classList.contains('dark')
+                                ? 'dark'
+                                : 'light';
                               applyAccentPreset(preset.id, activeTheme);
                             }}
-                            className={`px-2.5 py-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
+                            className={`px-2 py-2 rounded-lg border text-xs font-medium flex flex-col items-center gap-1.5 transition-colors cursor-pointer ${
                               selected
                                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                                 : 'border-[var(--border-subtle)] bg-[var(--canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
                             }`}
                           >
                             <span
-                              className="w-5 h-5 rounded-full flex items-center justify-center text-white"
+                              className="w-5 h-5 rounded-full flex items-center justify-center text-[#0A0D0F]"
                               style={{ backgroundColor: preset.swatch }}
                             >
                               {selected && <Check className="w-3 h-3 stroke-[3]" />}
                             </span>
-                            <span>{preset.label}</span>
+                            <span className="whitespace-nowrap truncate max-w-full">{preset.label}</span>
                           </button>
                         );
                       })}
@@ -1642,6 +1646,7 @@ export function WorkspaceDashboard({
                 <OwnerAccessCard
                   ownerPassToken={ownerPassToken}
                   onOwnerPassTokenUpdated={onOwnerPassTokenUpdated}
+                  onSessionExpired={onSessionExpired}
                   onOpenAccount={onOpenAccount}
                   onNotify={onNotify}
                 />

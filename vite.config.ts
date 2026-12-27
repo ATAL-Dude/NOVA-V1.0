@@ -19,8 +19,8 @@ export default defineConfig(() => {
           short_name: 'NOVA',
           description:
             'Public engineering laboratory, project showcase, source code viewer, and private team workspace.',
-          theme_color: '#080a0f',
-          background_color: '#080a0f',
+          theme_color: '#0A0D0F',
+          background_color: '#0A0D0F',
           display: 'standalone',
           orientation: 'portrait-primary',
           scope: '/',

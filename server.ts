@@ -6,7 +6,7 @@ import { GoogleGenAI } from '@google/genai';
 import express, { type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.set('trust proxy', 1);
 app.use('/api/search/smart-match', express.json({ limit: '7mb' }));
@@ -86,8 +86,15 @@ const PRIMARY_OWNER_EMAILS = [
   'oxygenislife02@gmail.com',
 ];
 
-const STORE_PATH = path.resolve(process.cwd(), '.nova-owner-store.json');
-const DB_STORE_PATH = path.resolve(process.cwd(), '.nova-db-store.json');
+const STORE_DIR = process.env.NOVA_STORE_DIR?.trim()
+  ? path.resolve(process.env.NOVA_STORE_DIR.trim())
+  : process.cwd();
+const STORE_PATH = path.resolve(STORE_DIR, '.nova-owner-store.json');
+const DB_STORE_PATH = path.resolve(STORE_DIR, '.nova-db-store.json');
+const SESSION_COOKIE_NAME = 'nova_session';
+const SESSION_MAX_AGE_SEC = 12 * 60 * 60;
+const SESSION_MAX_AGE_MS = SESSION_MAX_AGE_SEC * 1000;
+const MAX_USERS = 10;
 
 interface ClaimedCredential {
   salt: string;
@@ -115,6 +122,8 @@ interface PersistedOwnerConfig {
   credential: ClaimedCredential | null;
   extraOwners: string[];
   users: Record<string, StoredUserAccount>;
+  sessionSecret?: string;
+  tokenVersion?: number;
   updatedAt: string;
 }
 
@@ -176,19 +185,37 @@ function loadPersistedConfig(): PersistedOwnerConfig {
               .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
           : [],
         users: usersMap,
+        sessionSecret:
+          typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.trim().length >= 32
+            ? parsed.sessionSecret.trim()
+            : undefined,
+        tokenVersion:
+          typeof parsed.tokenVersion === 'number' &&
+          Number.isInteger(parsed.tokenVersion) &&
+          parsed.tokenVersion >= 1
+            ? parsed.tokenVersion
+            : 1,
         updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
       };
     }
   } catch {
     // Ignore read errors and fall back to fresh in-memory config
   }
-  return { credential: null, extraOwners: [], users: {}, updatedAt: new Date().toISOString() };
+  return { credential: null, extraOwners: [], users: {}, tokenVersion: 1, updatedAt: new Date().toISOString() };
 }
 
 function persistConfig(config: PersistedOwnerConfig): void {
+  const tmpPath = `${STORE_PATH}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(STORE_PATH, JSON.stringify(config, null, 2), { mode: 0o600 });
+    fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+    fs.renameSync(tmpPath, STORE_PATH);
   } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // Ignore cleanup failure
+    }
     // Read-only filesystem fallback: keep config active in memory
   }
 }
@@ -214,10 +241,21 @@ function isPrimaryOwner(email: string): boolean {
   return PRIMARY_OWNER_EMAILS.includes(email.trim().toLowerCase());
 }
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+function resolveSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    return envSecret;
+  }
+  if (ownerConfig.sessionSecret && ownerConfig.sessionSecret.length >= 32) {
+    return ownerConfig.sessionSecret;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  ownerConfig = { ...ownerConfig, sessionSecret: generated };
+  persistConfig(ownerConfig);
+  return generated;
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 interface AuthSessionPayload {
   sub: string;
@@ -230,7 +268,7 @@ interface AuthSessionPayload {
 }
 
 // Bumping tokenVersion immediately revokes all earlier sessions after a passcode rotation
-let tokenVersion = 1;
+let tokenVersion = ownerConfig.tokenVersion ?? 1;
 const revokedTokens = new Set<string>();
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
@@ -287,28 +325,134 @@ function verifySessionToken(token: string): AuthSessionPayload | null {
     ) {
       return null;
     }
-    return parsed;
+    const normalizedEmail = typeof parsed.email === 'string' ? parsed.email.trim().toLowerCase() : '';
+    const liveUser = normalizedEmail ? ownerConfig.users[normalizedEmail] : undefined;
+    const isListedOwner = getAllOwnerEmails().has(normalizedEmail);
+    if (!liveUser && !isListedOwner) {
+      return null;
+    }
+    const liveRole: AccountRole = isListedOwner
+      ? 'owner'
+      : liveUser?.role === 'owner'
+      ? 'owner'
+      : liveUser?.role === 'member'
+      ? 'member'
+      : liveUser
+      ? 'user'
+      : parsed.role;
+    return { ...parsed, email: normalizedEmail || parsed.email, role: liveRole };
   } catch {
     return null;
   }
 }
 
-function getOptionalSession(req: Request): AuthSessionPayload | null {
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie ?? '';
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isSecureRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const encoded = encodeURIComponent(token);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encoded}`,
+    'HttpOnly',
+    'Path=/',
+    `Max-Age=${SESSION_MAX_AGE_SEC}`,
+  ];
+  if (isSecureRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+  ];
+  if (isSecureRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function isMutatingMethod(method: string): boolean {
+  return method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+}
+
+function verifyCookieCsrf(req: Request): boolean {
+  const requestedWith = String(req.headers['x-requested-with'] ?? '').trim();
+  if (requestedWith === 'NOVA') return true;
+  const origin = String(req.headers.origin ?? '').trim();
+  if (!origin) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    const forwardedHost = String(req.headers['x-forwarded-host'] ?? '').split(',')[0].trim();
+    const host = (forwardedHost || String(req.headers.host ?? '')).trim();
+    return Boolean(host) && parsedOrigin.host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function extractSessionToken(req: Request): { token: string; viaCookie: boolean } {
   const authHeader = req.headers.authorization ?? '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (bearer) {
+    return { token: bearer, viaCookie: false };
+  }
+  const cookies = parseCookies(req);
+  const cookieToken = (cookies[SESSION_COOKIE_NAME] ?? '').trim();
+  if (cookieToken) {
+    return { token: cookieToken, viaCookie: true };
+  }
+  return { token: '', viaCookie: false };
+}
+
+function getOptionalSession(req: Request): AuthSessionPayload | null {
+  const { token } = extractSessionToken(req);
   if (!token) return null;
   return verifySessionToken(token);
 }
 
 function requireSession(req: Request, res: Response): AuthSessionPayload | null {
-  const authHeader = req.headers.authorization ?? '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const { token, viaCookie } = extractSessionToken(req);
   if (!token) {
     res.status(401).json({ error: 'Please sign in first.' });
     return null;
   }
+  if (viaCookie && isMutatingMethod(req.method) && !verifyCookieCsrf(req)) {
+    res.status(403).json({ error: 'Request origin could not be verified. Please refresh and try again.' });
+    return null;
+  }
   const session = verifySessionToken(token);
   if (!session) {
+    if (viaCookie) clearSessionCookie(req, res);
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
     return null;
   }
@@ -325,7 +469,7 @@ function requireOwnerSession(req: Request, res: Response): AuthSessionPayload | 
   return session;
 }
 
-// Server-side salted scrypt credential for initial shared owner passcode (replaced when rotated by an Owner)
+// Server-side salted scrypt credential for initial shared owner passcode (replaced when rotated or overridden by OWNER_PASSCODE env)
 const DEFAULT_OWNER_CREDENTIAL: ClaimedCredential = {
   salt: '7d10e1a8c2a5e31d4e73e93f6bd93d51',
   hash: 'cdd1350ef2c2a82dcd4cc5163463b0e6af84c18b79b597d07c2cf404266e3750',
@@ -345,14 +489,14 @@ function isGmailOrListedOwner(email: string): boolean {
 }
 
 function verifyActivePasscode(candidate: string): boolean {
-  // Custom rotated passcode takes precedence over initial env/default seed
+  // Configured environment secret always takes precedence over stored/fallback hashes
+  const envPasscode = getEnvPasscode();
+  if (envPasscode.length > 0) {
+    return safeEqualString(candidate, envPasscode);
+  }
   if (ownerConfig.credential) {
     const check = hashPasscode(candidate, ownerConfig.credential.salt);
     return safeEqualString(check.hash, ownerConfig.credential.hash);
-  }
-  const envPasscode = getEnvPasscode();
-  if (envPasscode.length > 0 && safeEqualString(candidate, envPasscode)) {
-    return true;
   }
   const defaultCheck = hashPasscode(candidate, DEFAULT_OWNER_CREDENTIAL.salt);
   return safeEqualString(defaultCheck.hash, DEFAULT_OWNER_CREDENTIAL.hash);
@@ -365,7 +509,7 @@ function createAuthSession(email: string, username: string, role: AccountRole): 
     email,
     username,
     role,
-    exp: Date.now() + 12 * 60 * 60 * 1000,
+    exp: Date.now() + SESSION_MAX_AGE_MS,
     jti: crypto.randomBytes(12).toString('hex'),
     ver: tokenVersion,
   };
@@ -393,6 +537,8 @@ app.get('/api/health', (_req: Request, res: Response) => {
     passcodeConfigured: isPasscodeConfigured(),
     needsInitialClaim: !isPasscodeConfigured(),
     ownerCount: getAllOwnerEmails().size,
+    userCount: Object.keys(ownerConfig.users).length,
+    maxUsers: MAX_USERS,
     timestamp: new Date().toISOString(),
   });
 });
@@ -434,8 +580,10 @@ app.post('/api/auth/claim-owner', (req: Request, res: Response) => {
   persistConfig(ownerConfig);
 
   const session = createAuthSession(email, username, 'owner');
+  const token = signSession(session);
+  setSessionCookie(req, res, token);
   res.status(201).json({
-    token: signSession(session),
+    token,
     session: buildPublicSessionResponse(session),
   });
 });
@@ -443,21 +591,21 @@ app.post('/api/auth/claim-owner', (req: Request, res: Response) => {
 // Register with Gmail ID + Username + Password (if password matches Owner Passcode, registers as Owner too)
 app.post('/api/auth/register', (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
-  if (!checkRateLimit(`register:${ip}`, 10, 10 * 60 * 1000)) {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!checkRateLimit(`register:${ip}:${email || 'anon'}`, 15, 10 * 60 * 1000)) {
     res.status(429).json({ error: 'Too many sign-up attempts. Please wait a few minutes and try again.' });
     return;
   }
 
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const username = typeof req.body?.username === 'string' ? req.body.username.trim().slice(0, 60) : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    res.status(400).json({ error: 'Please enter a valid Gmail ID.' });
+    res.status(400).json({ error: 'Please enter a valid @gmail.com address.' });
     return;
   }
   if (!isGmailOrListedOwner(email)) {
-    res.status(400).json({ error: 'Please enter a valid @gmail.com address.' });
+    res.status(400).json({ error: 'Only @gmail.com email addresses are allowed.' });
     return;
   }
   if (username.length < 2) {
@@ -471,20 +619,27 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
 
   const isOwnerPass = verifyActivePasscode(password);
   const existing = ownerConfig.users[email];
-  if (existing && !isOwnerPass) {
+  if (existing) {
     res.status(409).json({ error: 'An account with this Gmail ID already exists. Switch to Sign In instead.' });
     return;
   }
 
+  if (Object.keys(ownerConfig.users).length >= MAX_USERS) {
+    res.status(403).json({
+      error: `Maximum user limit reached (${MAX_USERS} people). Ask an Owner to remove an inactive account before registering.`,
+    });
+    return;
+  }
+
   if (isOwnerPass && !getAllOwnerEmails().has(email)) {
-    const nextExtra = ownerConfig.extraOwners.length >= 100
-      ? [...ownerConfig.extraOwners.slice(-99), email]
+    const nextExtra = ownerConfig.extraOwners.length >= MAX_USERS
+      ? [...ownerConfig.extraOwners.slice(-(MAX_USERS - 1)), email]
       : [...ownerConfig.extraOwners, email];
     ownerConfig = { ...ownerConfig, extraOwners: nextExtra };
   }
 
   const resolvedRole: AccountRole =
-    isOwnerPass || getAllOwnerEmails().has(email) ? 'owner' : existing?.role ?? 'user';
+    isOwnerPass || getAllOwnerEmails().has(email) ? 'owner' : 'user';
   const nowIso = new Date().toISOString();
 
   ownerConfig = {
@@ -492,17 +647,17 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
     users: {
       ...ownerConfig.users,
       [email]: {
-        uid: existing?.uid ?? makeUserUid(email),
+        uid: makeUserUid(email),
         email,
         username,
         credential: hashPasscode(password),
         role: resolvedRole,
-        bio: existing?.bio ?? '',
-        githubUrl: existing?.githubUrl ?? '',
-        gitUrl: existing?.gitUrl ?? '',
-        websiteUrl: existing?.websiteUrl ?? '',
-        avatarUrl: existing?.avatarUrl ?? '',
-        createdAt: existing?.createdAt ?? nowIso,
+        bio: '',
+        githubUrl: '',
+        gitUrl: '',
+        websiteUrl: '',
+        avatarUrl: '',
+        createdAt: nowIso,
         updatedAt: nowIso,
       },
     },
@@ -511,8 +666,10 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   persistConfig(ownerConfig);
 
   const session = createAuthSession(email, username, resolvedRole);
+  const token = signSession(session);
+  setSessionCookie(req, res, token);
   res.status(201).json({
-    token: signSession(session),
+    token,
     session: buildPublicSessionResponse(session),
   });
 });
@@ -520,21 +677,21 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
 // Sign in with Gmail ID + Password (if password matches Owner Passcode, any Gmail signs in as Owner too)
 app.post('/api/auth/login', (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
-  if (!checkRateLimit(`login:${ip}`, 15, 5 * 60 * 1000)) {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!checkRateLimit(`login:${ip}:${email || 'anon'}`, 20, 5 * 60 * 1000)) {
     res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes and try again.' });
     return;
   }
 
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().slice(0, 60) : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) {
-    res.status(400).json({ error: 'Please enter your Gmail ID and password.' });
+    res.status(400).json({ error: 'Please enter your @gmail.com ID and password.' });
     return;
   }
   if (!isGmailOrListedOwner(email)) {
-    res.status(403).json({ error: 'Please enter a valid @gmail.com address.' });
+    res.status(403).json({ error: 'Only @gmail.com email addresses are allowed.' });
     return;
   }
 
@@ -542,9 +699,15 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   const existing = ownerConfig.users[email];
 
   if (isOwnerPass) {
+    if (!existing && Object.keys(ownerConfig.users).length >= MAX_USERS) {
+      res.status(403).json({
+        error: `Maximum user limit reached (${MAX_USERS} people). Ask an Owner to remove an inactive account first.`,
+      });
+      return;
+    }
     if (!getAllOwnerEmails().has(email)) {
-      const nextExtra = ownerConfig.extraOwners.length >= 100
-        ? [...ownerConfig.extraOwners.slice(-99), email]
+      const nextExtra = ownerConfig.extraOwners.length >= MAX_USERS
+        ? [...ownerConfig.extraOwners.slice(-(MAX_USERS - 1)), email]
         : [...ownerConfig.extraOwners, email];
       ownerConfig = { ...ownerConfig, extraOwners: nextExtra };
     }
@@ -574,8 +737,10 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     persistConfig(ownerConfig);
 
     const session = createAuthSession(email, resolvedUsername, 'owner');
+    const token = signSession(session);
+    setSessionCookie(req, res, token);
     res.json({
-      token: signSession(session),
+      token,
       session: buildPublicSessionResponse(session),
     });
     return;
@@ -594,36 +759,38 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
 
   const resolvedRole: AccountRole = getAllOwnerEmails().has(email) ? 'owner' : existing.role;
   const session = createAuthSession(email, existing.username, resolvedRole);
+  const token = signSession(session);
+  setSessionCookie(req, res, token);
   res.json({
-    token: signSession(session),
+    token,
     session: buildPublicSessionResponse(session),
   });
 });
 
 app.post('/api/auth/verify-owner', (req: Request, res: Response) => {
   const ip = req.ip || 'unknown';
-  if (!checkRateLimit(`verify:${ip}`, 12, 5 * 60 * 1000)) {
-    res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes and try again.' });
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!checkRateLimit(`verify:${ip}:${email || 'anon'}`, 20, 5 * 60 * 1000)) {
+    res.status(429).json({ error: 'Too many verification attempts. Please wait a few minutes and try again.' });
     return;
   }
 
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim().slice(0, 60) : '';
   const username = rawUsername || ownerConfig.users[email]?.username || email.split('@')[0] || 'NOVA Owner';
   const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
 
   if (!email || !passcode) {
-    res.status(400).json({ error: 'Please enter your Gmail address and owner passcode.' });
+    res.status(400).json({ error: 'Please enter your @gmail.com address and owner passcode.' });
     return;
   }
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    res.status(400).json({ error: 'Please enter a valid Gmail address.' });
+    res.status(400).json({ error: 'Please enter a valid @gmail.com address.' });
     return;
   }
 
   if (!isGmailOrListedOwner(email)) {
-    res.status(403).json({ error: 'Use a valid @gmail.com address or an authorized owner email.' });
+    res.status(403).json({ error: 'Only @gmail.com email addresses are allowed.' });
     return;
   }
 
@@ -632,38 +799,69 @@ app.post('/api/auth/verify-owner', (req: Request, res: Response) => {
     return;
   }
 
-  // Register verified Gmail in ownerConfig.extraOwners so any Gmail with the owner passcode becomes an owner too
+  const existingUser = ownerConfig.users[email];
+  if (!existingUser && Object.keys(ownerConfig.users).length >= MAX_USERS) {
+    res.status(403).json({
+      error: `Maximum user limit reached (${MAX_USERS} people). Ask an Owner to remove an inactive account first.`,
+    });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  // Register verified Gmail in ownerConfig.extraOwners and ownerConfig.users so every owner counts toward the 10-user database
+  let nextExtra = ownerConfig.extraOwners;
   if (!getAllOwnerEmails().has(email)) {
-    const nextExtra = ownerConfig.extraOwners.length >= 100
-      ? [...ownerConfig.extraOwners.slice(-99), email]
+    nextExtra = ownerConfig.extraOwners.length >= MAX_USERS
+      ? [...ownerConfig.extraOwners.slice(-(MAX_USERS - 1)), email]
       : [...ownerConfig.extraOwners, email];
-    ownerConfig = {
-      ...ownerConfig,
-      extraOwners: nextExtra,
-      updatedAt: new Date().toISOString(),
-    };
   }
-  if (ownerConfig.users[email]) {
-    ownerConfig.users[email] = {
-      ...ownerConfig.users[email],
-      role: 'owner',
-      username,
-      updatedAt: new Date().toISOString(),
-    };
-  }
+  ownerConfig = {
+    ...ownerConfig,
+    extraOwners: nextExtra,
+    users: {
+      ...ownerConfig.users,
+      [email]: {
+        uid: existingUser?.uid ?? makeUserUid(email),
+        email,
+        username,
+        credential: existingUser?.credential ?? hashPasscode(crypto.randomBytes(24).toString('hex')),
+        role: 'owner',
+        bio: existingUser?.bio ?? '',
+        githubUrl: existingUser?.githubUrl ?? '',
+        gitUrl: existingUser?.gitUrl ?? '',
+        websiteUrl: existingUser?.websiteUrl ?? '',
+        avatarUrl: existingUser?.avatarUrl ?? '',
+        createdAt: existingUser?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      },
+    },
+    updatedAt: nowIso,
+  };
   persistConfig(ownerConfig);
 
   const session = createAuthSession(email, username, 'owner');
+  const token = signSession(session);
+  setSessionCookie(req, res, token);
   res.json({
-    token: signSession(session),
+    token,
     session: buildPublicSessionResponse(session),
   });
 });
 
 app.get('/api/auth/session', (req: Request, res: Response) => {
-  const session = requireSession(req, res);
-  if (!session) return;
+  const { token, viaCookie } = extractSessionToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'No active session.' });
+    return;
+  }
+  const session = verifySessionToken(token);
+  if (!session) {
+    if (viaCookie) clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+    return;
+  }
   res.json({
+    token,
     session: buildPublicSessionResponse(session),
   });
 });
@@ -713,8 +911,10 @@ app.put('/api/auth/profile', (req: Request, res: Response) => {
   persistConfig(ownerConfig);
 
   const refreshed = createAuthSession(session.email, nextUsername, session.role);
+  const refreshedToken = signSession(refreshed);
+  setSessionCookie(req, res, refreshedToken);
   res.json({
-    token: signSession(refreshed),
+    token: refreshedToken,
     session: buildPublicSessionResponse(refreshed),
   });
 });
@@ -727,9 +927,112 @@ app.get('/api/auth/users', (req: Request, res: Response) => {
     email: u.email,
     username: u.username,
     role: getAllOwnerEmails().has(u.email) ? 'owner' : u.role,
+    isPrimaryOwner: isPrimaryOwner(u.email),
     createdAt: u.createdAt,
   }));
-  res.json({ users });
+  res.json({ users, userCount: users.length, maxUsers: MAX_USERS });
+});
+
+app.delete('/api/auth/users/:email', (req: Request, res: Response) => {
+  const session = requireOwnerSession(req, res);
+  if (!session) return;
+
+  const email = decodeURIComponent(String(req.params.email ?? '')).trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: 'Valid user email is required.' });
+    return;
+  }
+  if (email === session.email.trim().toLowerCase()) {
+    res.status(400).json({ error: 'You cannot remove your own active account.' });
+    return;
+  }
+  if (isPrimaryOwner(email) || getEnvOwnerEmails().includes(email)) {
+    res.status(403).json({ error: 'Primary co-owner accounts cannot be removed.' });
+    return;
+  }
+  if (!ownerConfig.users[email]) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+
+  const nextUsers = { ...ownerConfig.users };
+  delete nextUsers[email];
+  ownerConfig = {
+    ...ownerConfig,
+    users: nextUsers,
+    extraOwners: ownerConfig.extraOwners.filter((e) => e !== email),
+    updatedAt: new Date().toISOString(),
+  };
+  persistConfig(ownerConfig);
+
+  res.json({
+    ok: true,
+    email,
+    userCount: Object.keys(ownerConfig.users).length,
+    maxUsers: MAX_USERS,
+  });
+});
+
+app.put('/api/auth/users/role', (req: Request, res: Response) => {
+  const session = requireOwnerSession(req, res);
+  if (!session) return;
+
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const requestedRole = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : '';
+  const nextRole: AccountRole =
+    requestedRole === 'owner'
+      ? 'owner'
+      : requestedRole === 'member'
+      ? 'member'
+      : requestedRole === 'user' || requestedRole === 'visitor'
+      ? 'user'
+      : 'user';
+
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isGmailOrListedOwner(email)) {
+    res.status(400).json({ error: 'Valid @gmail.com address is required.' });
+    return;
+  }
+  if (!['owner', 'member', 'user', 'visitor'].includes(requestedRole)) {
+    res.status(400).json({ error: 'Invalid role specified.' });
+    return;
+  }
+  if ((isPrimaryOwner(email) || getEnvOwnerEmails().includes(email)) && nextRole !== 'owner') {
+    res.status(403).json({ error: 'Primary co-owner accounts cannot be demoted.' });
+    return;
+  }
+
+  const existing = ownerConfig.users[email];
+  let nextExtraOwners = [...ownerConfig.extraOwners];
+  if (nextRole === 'owner') {
+    if (!getAllOwnerEmails().has(email)) {
+      nextExtraOwners =
+        nextExtraOwners.length >= 100
+          ? [...nextExtraOwners.slice(-99), email]
+          : [...nextExtraOwners, email];
+    }
+  } else {
+    nextExtraOwners = nextExtraOwners.filter((e) => e !== email);
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextUsers = { ...ownerConfig.users };
+  if (existing) {
+    nextUsers[email] = {
+      ...existing,
+      role: nextRole,
+      updatedAt: nowIso,
+    };
+  }
+
+  ownerConfig = {
+    ...ownerConfig,
+    extraOwners: nextExtraOwners,
+    users: nextUsers,
+    updatedAt: nowIso,
+  };
+  persistConfig(ownerConfig);
+
+  res.json({ ok: true, email, role: nextRole });
 });
 
 app.get('/api/auth/owners', (req: Request, res: Response) => {
@@ -746,7 +1049,8 @@ app.get('/api/auth/owners', (req: Request, res: Response) => {
     owners,
     passcodeConfigured: isPasscodeConfigured(),
     passcodeUpdatedAt: ownerConfig.updatedAt,
-    usingCustomPasscode: ownerConfig.credential !== null,
+    usingCustomPasscode: ownerConfig.credential !== null && getEnvPasscode().length === 0,
+    usingEnvPasscode: getEnvPasscode().length > 0,
   });
 });
 
@@ -755,23 +1059,32 @@ app.post('/api/auth/owners', (req: Request, res: Response) => {
   if (!session) return;
 
   const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    res.status(400).json({ error: 'Enter a valid Gmail address.' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isGmailOrListedOwner(email)) {
+    res.status(400).json({ error: 'Enter a valid @gmail.com address.' });
     return;
   }
   if (getAllOwnerEmails().has(email)) {
     res.status(409).json({ error: 'That email already has Owner access.' });
     return;
   }
-  if (ownerConfig.extraOwners.length >= 100) {
-    res.status(400).json({ error: 'Owner email limit reached (100 additional owners).' });
+  const distinctEmails = new Set([...Object.keys(ownerConfig.users), ...ownerConfig.extraOwners]);
+  if (!distinctEmails.has(email) && distinctEmails.size >= MAX_USERS) {
+    res.status(403).json({
+      error: `Maximum user limit reached (${MAX_USERS} people). Remove an inactive user account first.`,
+    });
     return;
   }
 
+  const nowIso = new Date().toISOString();
+  const nextUsers = { ...ownerConfig.users };
+  if (nextUsers[email]) {
+    nextUsers[email] = { ...nextUsers[email], role: 'owner', updatedAt: nowIso };
+  }
   ownerConfig = {
     ...ownerConfig,
     extraOwners: [...ownerConfig.extraOwners, email],
-    updatedAt: new Date().toISOString(),
+    users: nextUsers,
+    updatedAt: nowIso,
   };
   persistConfig(ownerConfig);
 
@@ -792,10 +1105,16 @@ app.delete('/api/auth/owners', (req: Request, res: Response) => {
     return;
   }
 
+  const nowIso = new Date().toISOString();
+  const nextUsers = { ...ownerConfig.users };
+  if (nextUsers[email] && nextUsers[email].role === 'owner') {
+    nextUsers[email] = { ...nextUsers[email], role: 'user', updatedAt: nowIso };
+  }
   ownerConfig = {
     ...ownerConfig,
     extraOwners: ownerConfig.extraOwners.filter((e) => e !== email),
-    updatedAt: new Date().toISOString(),
+    users: nextUsers,
+    updatedAt: nowIso,
   };
   persistConfig(ownerConfig);
 
@@ -812,6 +1131,13 @@ app.post('/api/auth/update-passcode', (req: Request, res: Response) => {
   const session = requireOwnerSession(req, res);
   if (!session) return;
 
+  if (getEnvPasscode().length > 0) {
+    res.status(409).json({
+      error: 'The shared passcode is locked by the OWNER_PASSCODE environment secret. Update it in Settings → Secrets.',
+    });
+    return;
+  }
+
   const currentPasscode = typeof req.body?.currentPasscode === 'string' ? req.body.currentPasscode : '';
   const newPasscode = typeof req.body?.newPasscode === 'string' ? req.body.newPasscode : '';
 
@@ -824,35 +1150,41 @@ app.post('/api/auth/update-passcode', (req: Request, res: Response) => {
     return;
   }
 
+  // Rotate and persist tokenVersion so prior owner tokens remain revoked across restarts
+  tokenVersion += 1;
   ownerConfig = {
     ...ownerConfig,
     credential: hashPasscode(newPasscode),
+    tokenVersion,
     updatedAt: new Date().toISOString(),
   };
   persistConfig(ownerConfig);
-
-  // Rotate tokenVersion so prior owner tokens are immediately invalidated
-  tokenVersion += 1;
   revokedTokens.clear();
 
   const refreshed = createAuthSession(session.email, session.username, 'owner');
+  const refreshedToken = signSession(refreshed);
+  setSessionCookie(req, res, refreshedToken);
   res.json({
     ok: true,
     updatedAt: ownerConfig.updatedAt,
-    token: signSession(refreshed),
+    token: refreshedToken,
     session: buildPublicSessionResponse(refreshed),
   });
 });
 
 app.post('/api/auth/logout', (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization ?? '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const { token, viaCookie } = extractSessionToken(req);
+  if (viaCookie && !verifyCookieCsrf(req)) {
+    res.status(403).json({ error: 'Request origin could not be verified.' });
+    return;
+  }
   if (token) {
     const session = verifySessionToken(token);
     if (session) {
       revokedTokens.add(session.jti);
     }
   }
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
@@ -963,7 +1295,7 @@ interface ServerSiteSettings {
   tagline: string;
   githubUrl: string;
   contactEmail: string;
-  accentPreset: 'cobalt' | 'cyan' | 'emerald' | 'amber' | 'rose' | 'violet';
+  accentPreset: 'teal' | 'cobalt' | 'cyan' | 'emerald' | 'amber' | 'rose' | 'violet';
   updatedByUid: string;
   updatedAtMs: number;
 }
@@ -1035,7 +1367,7 @@ let dbStore: ServerDbStore = loadDbStore();
 const VALID_PROJECT_CATEGORIES = new Set(['Hardware', 'Software', 'Robotics', 'Research']);
 const VALID_PROJECT_STATUSES = new Set(['Live', 'Prototype', 'In Progress', 'Draft']);
 const VALID_RELEASE_CATEGORIES = new Set(['Release', 'Hardware', 'Firmware', 'Fix', 'Announcement']);
-const VALID_ACCENT_PRESETS = new Set(['cobalt', 'cyan', 'emerald', 'amber', 'rose', 'violet']);
+const VALID_ACCENT_PRESETS = new Set(['teal', 'cobalt', 'cyan', 'emerald', 'amber', 'rose', 'violet']);
 
 function requireStaffSession(req: Request, res: Response): AuthSessionPayload | null {
   const session = requireSession(req, res);
@@ -1803,7 +2135,7 @@ app.put('/api/settings', (req: Request, res: Response) => {
   if (!session) return;
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const existingAccent = dbStore.siteSettings?.accentPreset ?? 'emerald';
+  const existingAccent = dbStore.siteSettings?.accentPreset ?? 'teal';
   const requestedAccent = typeof body.accentPreset === 'string' ? body.accentPreset : '';
   const nextAccent =
     session.role === 'owner' && VALID_ACCENT_PRESETS.has(requestedAccent)
@@ -2259,6 +2591,22 @@ app.post('/api/search/deep', async (req: Request, res: Response) => {
     sendEvent('error', { error: formatted.message });
     res.end();
   }
+});
+
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'API route not found.' });
+});
+
+app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) => {
+  if (req.path.startsWith('/api/')) {
+    const msg =
+      err instanceof SyntaxError
+        ? 'Invalid JSON request payload.'
+        : 'Unexpected server error. Please try again.';
+    res.status(err instanceof SyntaxError ? 400 : 500).json({ error: msg });
+    return;
+  }
+  next(err);
 });
 
 async function startServer() {
